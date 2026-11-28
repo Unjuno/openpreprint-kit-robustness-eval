@@ -1,13 +1,16 @@
-# Edit every placeholder before publishing. This file describes the PAPER, not the toolkit.
+# 論文B v2 メタデータ（所有者承認済み: 2026-11-23）
+# 注: 本メタデータは著者性・公開承認の証明ではない。
 schema_version: 1
-title: "Untitled Preprint"
+title: 'OpenPreprint Kitにおける改変検出・時刻証拠・障害復旧の実証評価 — 追加実験（v2）'
 authors:
-  # Use given_names + family_names for people; name for a research group/entity.
-  - given_names: "Replace with a given name"
-    family_names: "Replace with a family name"
-    orcid: null
-abstract: "Replace with an abstract."
-keywords: []
-version: "v0" # v0 is a draft. Use v1, v2, v1.1, etc. for public releases.
-paper: "paper/paper.pdf"
-license: "UNSPECIFIED" # e.g. CC-BY-4.0 (different from toolkit's MIT license)
+- name: Unjuno
+  orcid: null
+abstract: 'v1のCRL鮮度ケースを同一PKI・同一TSA証明書・同一問合せで対照実験（fresh=VERIFIED / stale=Verify error: CRL has expired）。保存ZIPへの前方RFC 3161更新（issue/verify PASS、chain 1eaae7e2…）を実測として追加する。'
+keywords:
+- CRL freshness
+- revocation checking
+- RFC 3161 renewal
+- incident reproducibility
+version: v2.0.1 # Public releases require stable vMAJOR.MINOR.PATCH.
+paper: paper.pdf
+license: CC-BY-4.0
