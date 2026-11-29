@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -160,6 +161,64 @@ class PrivateSealTests(unittest.TestCase):
         result = self.seal()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.key.read_bytes(), b'existing')
+
+    def test_failed_posix_exclusive_create_preserves_competing_key(self):
+        if os.name != 'posix':
+            self.skipTest('POSIX O_EXCL collision regression requires POSIX')
+
+        competing_key = b'created by the competing invocation'
+
+        def lose_create_race(path, *_args, **_kwargs):
+            Path(path).write_bytes(competing_key)
+            raise FileExistsError('simulated O_EXCL collision')
+
+        with mock.patch.object(private_seal_module, 'ROOT', self.root), \
+                mock.patch.object(private_seal_module.os, 'open', side_effect=lose_create_race):
+            with self.assertRaisesRegex(FileExistsError, 'simulated O_EXCL collision'):
+                private_seal_module.seal(self.original, self.key)
+
+        self.assertEqual(self.key.read_bytes(), competing_key)
+        self.assertEqual(list((self.root / 'evidence' / 'commitments').glob('*.json')), [])
+
+    def test_failed_windows_create_new_preserves_competing_key(self):
+        if not self.win_acl:
+            self.skipTest('Windows CREATE_NEW collision regression requires Windows')
+
+        competing_key = b'created by the competing invocation'
+
+        def lose_create_race(path, _key, _sid):
+            Path(path).write_bytes(competing_key)
+            raise FileExistsError('simulated CREATE_NEW collision')
+
+        with mock.patch.object(private_seal_module, 'ROOT', self.root), \
+                mock.patch.object(private_seal_module, '_write_windows_private_key', side_effect=lose_create_race):
+            with self.assertRaisesRegex(FileExistsError, 'simulated CREATE_NEW collision'):
+                private_seal_module.seal(self.original, self.key)
+
+        self.assertEqual(self.key.read_bytes(), competing_key)
+        self.assertEqual(list((self.root / 'evidence' / 'commitments').glob('*.json')), [])
+
+    def test_failed_exclusive_receipt_create_preserves_competing_receipt(self):
+        fixed_record_id = 'a1' * 16
+        receipt_dir = self.root / 'evidence' / 'commitments'
+        receipt_path = receipt_dir / (fixed_record_id + '.json')
+        competing_receipt = b'receipt created by the competing invocation\n'
+        original_open = Path.open
+
+        def lose_receipt_create_race(path, mode='r', *args, **kwargs):
+            if path == receipt_path and mode == 'x':
+                path.write_bytes(competing_receipt)
+                raise FileExistsError('simulated exclusive receipt collision')
+            return original_open(path, mode, *args, **kwargs)
+
+        with mock.patch.object(private_seal_module, 'ROOT', self.root), \
+                mock.patch.object(private_seal_module.secrets, 'token_hex', return_value=fixed_record_id), \
+                mock.patch.object(Path, 'open', new=lose_receipt_create_race):
+            with self.assertRaisesRegex(FileExistsError, 'simulated exclusive receipt collision'):
+                private_seal_module.seal(self.original, self.key)
+
+        self.assertEqual(receipt_path.read_bytes(), competing_receipt)
+        self.assertFalse(self.key.exists(), 'the key created by the losing invocation must be removed')
 
 
 if __name__ == '__main__': unittest.main()

@@ -291,22 +291,33 @@ def seal(source: Path, key_path: Path) -> Path:
     receipt = {'schema_version': 1, 'record_id': rid,
                'algorithm': 'HMAC-SHA256', 'commitment': commitment}
     fd = None
+    key_created = False
+    receipt_created = False
     try:
         if os.name == 'nt':
             _write_windows_private_key(key_path, key, windows_user_sid)
+            # CREATE_NEW either gives this invocation ownership of the file or
+            # fails without creating it. Do not unlink a competing key on error.
+            key_created = True
         else:
             fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+            # O_EXCL grants ownership only after the open succeeds.
+            key_created = True
             with os.fdopen(fd, 'wb') as handle:
                 fd = None
                 handle.write(key)
-        with receipt_path.open('x', encoding='utf-8') as handle:
+        handle = receipt_path.open('x', encoding='utf-8')
+        receipt_created = True
+        with handle:
             json.dump(receipt, handle, sort_keys=True, separators=(',', ':'))
             handle.write('\n')
     except BaseException:
         if fd is not None:
             os.close(fd)
-        key_path.unlink(missing_ok=True)
-        receipt_path.unlink(missing_ok=True)
+        if key_created:
+            key_path.unlink(missing_ok=True)
+        if receipt_created:
+            receipt_path.unlink(missing_ok=True)
         raise
     return receipt_path
 
