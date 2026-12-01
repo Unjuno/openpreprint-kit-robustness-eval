@@ -218,7 +218,98 @@ class PrivateSealTests(unittest.TestCase):
                 private_seal_module.seal(self.original, self.key)
 
         self.assertEqual(receipt_path.read_bytes(), competing_receipt)
-        self.assertFalse(self.key.exists(), 'the key created by the losing invocation must be removed')
+        self.assertEqual(len(self.key.read_bytes()), 32,
+                         'preserve the key when its identity cannot be proven during cleanup')
+
+    def test_key_write_failure_preserves_replacement_file(self):
+        if os.name != 'posix':
+            self.skipTest('POSIX fdopen replacement regression requires POSIX')
+        competing_key = b'key replaced while the first writer was failing'
+
+        class FailingWriter:
+            def __enter__(inner_self):
+                return inner_self
+
+            def write(inner_self, _data):
+                self.key.unlink()
+                self.key.write_bytes(competing_key)
+                raise OSError('simulated key write failure after path replacement')
+
+            def __exit__(inner_self, *_exc):
+                return False
+
+        def replace_fdopen(fd, *_args, **_kwargs):
+            os.close(fd)
+            return FailingWriter()
+
+        with mock.patch.object(private_seal_module, 'ROOT', self.root), \
+                mock.patch.object(private_seal_module.os, 'fdopen', side_effect=replace_fdopen):
+            with self.assertRaisesRegex(OSError, 'after path replacement'):
+                private_seal_module.seal(self.original, self.key)
+
+        self.assertEqual(self.key.read_bytes(), competing_key)
+        self.assertEqual(list((self.root / 'evidence' / 'commitments').glob('*.json')), [])
+
+    def test_receipt_write_failure_preserves_replacement_and_key(self):
+        fixed_record_id = 'b2' * 16
+        receipt_dir = self.root / 'evidence' / 'commitments'
+        receipt_path = receipt_dir / (fixed_record_id + '.json')
+        competing_receipt = b'receipt replaced while the first writer was failing\n'
+
+        original_open = Path.open
+
+        class FailingReceiptWriter:
+            def __enter__(inner_self):
+                return inner_self
+
+            def write(inner_self, _data):
+                raise OSError('simulated receipt write failure after path replacement')
+
+            def __exit__(inner_self, *_exc):
+                return False
+
+        def replace_receipt_then_fail(path, mode='r', *args, **kwargs):
+            if path == receipt_path and mode == 'x':
+                path.write_bytes(b'partial receipt from the first invocation')
+                path.unlink()
+                path.write_bytes(competing_receipt)
+                return FailingReceiptWriter()
+            return original_open(path, mode, *args, **kwargs)
+
+        with mock.patch.object(private_seal_module, 'ROOT', self.root), \
+                mock.patch.object(private_seal_module.secrets, 'token_hex', return_value=fixed_record_id), \
+                mock.patch.object(Path, 'open', new=replace_receipt_then_fail):
+            with self.assertRaisesRegex(OSError, 'after path replacement'):
+                private_seal_module.seal(self.original, self.key)
+
+        self.assertEqual(receipt_path.read_bytes(), competing_receipt)
+        self.assertEqual(len(self.key.read_bytes()), 32,
+                         'preserve the key when its identity cannot be proven during cleanup')
+
+    def test_windows_writer_failure_preserves_replacement_file(self):
+        key_path = self.outside / 'windows-key.bin'
+        competing_key = b'Windows key replaced while the first writer was failing'
+        advapi = mock.MagicMock()
+        kernel = mock.MagicMock()
+        kernel.CreateFileW.return_value = 12345
+
+        def replace_then_fail(path, *_args, **_kwargs):
+            target = Path(path)
+            target.write_bytes(b'created by this invocation')
+            target.unlink()
+            target.write_bytes(competing_key)
+            raise ValueError('simulated ACL verification failure after path replacement')
+
+        def load_library(name, **_kwargs):
+            return advapi if name == 'advapi32' else kernel
+
+        with mock.patch.object(private_seal_module.ctypes, 'WinDLL', side_effect=load_library, create=True), \
+                mock.patch.object(private_seal_module, '_require_windows_private_acl', side_effect=replace_then_fail):
+            with self.assertRaisesRegex(ValueError, 'after path replacement'):
+                private_seal_module._write_windows_private_key(key_path, b'K' * 32, 'S-1-5-21-1-2-3-1001')
+
+        self.assertEqual(key_path.read_bytes(), competing_key)
+        kernel.CloseHandle.assert_called_once_with(12345)
 
 
 if __name__ == '__main__': unittest.main()
