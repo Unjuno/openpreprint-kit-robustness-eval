@@ -216,7 +216,10 @@ def _write_windows_private_key(path: Path, key: bytes, user_sid: str) -> None:
             raise OSError(ctypes.get_last_error(), 'cannot flush private key')
     except BaseException:
         kernel.CloseHandle(handle)
-        path.unlink(missing_ok=True)
+        # Keep the failed artifact. After CREATE_NEW, unlinking by pathname is
+        # not ownership-safe: another process can replace the directory entry
+        # while this handle remains open, and a path-based unlink would remove
+        # that competing file. The caller can inspect/remove the incomplete key.
         raise
     else:
         kernel.CloseHandle(handle)
@@ -299,14 +302,17 @@ def seal(source: Path, key_path: Path) -> Path:
             with os.fdopen(fd, 'wb') as handle:
                 fd = None
                 handle.write(key)
-        with receipt_path.open('x', encoding='utf-8') as handle:
+        handle = receipt_path.open('x', encoding='utf-8')
+        with handle:
             json.dump(receipt, handle, sort_keys=True, separators=(',', ':'))
             handle.write('\n')
     except BaseException:
         if fd is not None:
             os.close(fd)
-        key_path.unlink(missing_ok=True)
-        receipt_path.unlink(missing_ok=True)
+        # Do not unlink by pathname after successful exclusive creation. A
+        # concurrent process may have replaced that path during a later write
+        # failure. Preserving a partial artifact is safer than deleting a file
+        # whose identity can no longer be proven.
         raise
     return receipt_path
 
@@ -351,6 +357,9 @@ def main() -> int:
         return 0
     except (ValueError, OSError, UnicodeError, TypeError) as exc:
         print('FAIL: confidential record seal/verification rejected: ' + type(exc).__name__, file=sys.stderr)
+        if args.cmd == 'seal':
+            print('NOTE: a partially created key or receipt may be retained to avoid deleting '
+                  'a concurrent replacement; inspect artifacts before retrying.', file=sys.stderr)
         return 1
 
 
